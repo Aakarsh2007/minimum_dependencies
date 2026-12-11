@@ -124,6 +124,29 @@ class TestMinimumVersion:
 class TestCreate(_BaseTest):
     """Test the _core.create function."""
 
+    @staticmethod
+    def test_expands_self_referencing_extras(monkeypatch):
+        """Resolve nested extras without emitting a requirement for the project."""
+        metadata = [
+            "base>=1",
+            'example.project[all]; extra == "test"',
+            'example-project[image]; extra == "all"',
+            'example_project[test]; extra == "image"',
+            'testing>=2; extra == "test"',
+            'images>=3; extra == "image"',
+            'unrequested>=4; extra == "other"',
+        ]
+        monkeypatch.setattr("minimum_dependencies._core.requires", lambda _: metadata)
+
+        monkeypatch.setattr(
+            "minimum_dependencies._core.versions",
+            lambda _: [Version("1"), Version("2"), Version("3")],
+        )
+        extras = ["test"]
+        result = create("example-project", extras=extras, fail=Fail.TRUE)
+        assert result == ["base==1\n", "testing==2\n", "images==3\n"]
+        assert extras == ["test"]
+
     def test_return(self):
         """
         Test that the create function returns a list of strings.

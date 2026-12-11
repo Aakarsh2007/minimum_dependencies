@@ -10,6 +10,7 @@ from pathlib import Path
 
 import requests
 from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
 from packaging.version import (
     InvalidVersion,
     Version,
@@ -108,6 +109,12 @@ def minimum_version(requirement: Requirement, fail: Fail = Fail.FALSE) -> Versio
     return versions_[0]
 
 
+def _applies_to_extras(requirement: Requirement, extras: set[str]) -> bool:
+    """Return whether the requirement applies to the selected extras."""
+    marker = requirement.marker
+    return marker is None or any(marker.evaluate({"extra": extra}) for extra in extras)
+
+
 def create(
     package: str,
     extras: list[str] | None = None,
@@ -143,29 +150,50 @@ def create(
     'pytest==6.0.0\n', 'pytest-doctestplus==0.12.0\n', 'astropy[all]==5.0\n',
     'numpy==1.20.0\n', 'scipy==1.6.0\n']
     """
-    extras = [] if extras is None else extras
+    selected_extras = set(extras or ())
+    package_name = canonicalize_name(package)
+    dependencies = []
+    extra_references = []
+    for entry in requires(package) or ():
+        requirement = Requirement(entry)
+        if (
+            canonicalize_name(requirement.name) == package_name
+            and requirement.extras
+            and requirement.url is None
+            and not requirement.specifier
+        ):
+            extra_references.append(requirement)
+        else:
+            dependencies.append(requirement)
+
+    # A reference can enable other references, including cycles.
+    while True:
+        expanded_extras = selected_extras.union(
+            extra
+            for reference in extra_references
+            if _applies_to_extras(reference, selected_extras)
+            for extra in reference.extras
+        )
+        if expanded_extras == selected_extras:
+            break
+        selected_extras = expanded_extras
+
     requirements = []
+    for requirement in dependencies:
+        if not _applies_to_extras(requirement, selected_extras):
+            continue
 
-    requires_ = requires(package)
-    if requires_ is not None:
-        for r in requires_:
-            requirement = Requirement(r)
-
-            if requirement.marker is None or any(
-                requirement.marker.evaluate({"extra": e}) for e in extras
-            ):
-                name = (
-                    f"{requirement.name}[{','.join(requirement.extras)}]"
-                    if requirement.extras
-                    else requirement.name
-                )
-
-                if requirement.url is None:
-                    requirements.append(
-                        f"{name}=={minimum_version(requirement, fail=fail)}\n",
-                    )
-                else:
-                    requirements.append(f"{name} @{requirement.url}\n")
+        name = (
+            f"{requirement.name}[{','.join(requirement.extras)}]"
+            if requirement.extras
+            else requirement.name
+        )
+        if requirement.url is None:
+            requirements.append(
+                f"{name}=={minimum_version(requirement, fail=fail)}\n",
+            )
+        else:
+            requirements.append(f"{name} @{requirement.url}\n")
 
     return requirements
 
